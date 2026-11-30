@@ -70,7 +70,8 @@ export default defineConfig({
             { text: '块大小能否修改、改了有什么影响', link: '/notes/ai-infra/block-size-modifiable' },
             { text: 'block size 实测进展', link: '/notes/ai-infra/block-size-weekly' },
             { text: 'SWA/Full 模型 block size 实测进展', link: '/notes/ai-infra/block-size-gemma4' },
-            { text: 'Qwen3.8 KV 预算与吞吐实测', link: '/notes/ai-infra/qwen38-kv-budget' }
+            { text: 'Qwen3.8 KV 预算与吞吐实测', link: '/notes/ai-infra/qwen38-kv-budget' },
+            { text: 'SGLang 静态双池显存失衡实测', link: '/notes/ai-infra/sglang-hybrid-pool' }
           ]
         },
         {
