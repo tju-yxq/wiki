@@ -6,8 +6,10 @@ description: 在 AgentX Weka 256K 长上下文负载下，实测 SGLang 0.5.23 �
 # SGLang 静态双池显存浪费实测（Qwen3.8-Flash-Next）
 
 > 实验状态：已完成第 1 轮默认静态比例基线实测（`mamba-full-memory-ratio = 0.9`、`concurrency = 8`、`duration = 120s`，`status = completed`、`complete = True`，共采集 2,305 条逐 rank 采样，解析错误 0）；高并发长窗口与同总显存比例对照尚待补齐。
+>
 > 运行环境：8 × NVIDIA A800-SXM4-80GB（`NSL-A800-2`，TP8 + EP8，驱动 `595.112.13` / CUDA `13.2`），SGLang `0.5.23`（`torch 2.14.1+cu130` + `HybridPoolLogger` 源码埋点），`Qwen3.8-Flash-Next`（BF16，336 GiB），AgentX `1.0.7`（本地 Weka 256K trace，seed 42，RadixCache 开启）。
-> 统计口径：严格区分 **Warmup 高压缓存灌入阶段（0–151 s，87 条零延迟请求）**与**正式 Profiling 窗口（151–312 s，120 s 真实回放，完成 5 条请求）**；同时严格区分 `active`（运行中不可驱逐锁死）、`prefix_evictable`（Radix 可驱逐前缀缓存）与 `free`（连缓存都未使用的纯空闲搁浅显存），不将可驱逐前缀缓存混作活跃饱和。
+>
+> 统计口径：严格区分 **Warmup 高压缓存灌入阶段（0–151 s，87 条零延迟请求）** 与 **正式 Profiling 窗口（151–312 s，120 s 真实回放，完成 5 条请求）**；同时严格区分 `active`（运行中不可驱逐锁死）、`prefix_evictable`（Radix 可驱逐前缀缓存）与 `free`（连缓存都未使用的纯空闲搁浅显存），不将可驱逐前缀缓存混作活跃饱和。
 
 ## 一、实验背景与问题
 
@@ -44,7 +46,7 @@ $$\text{mamba\_budget} = \text{total\_rest\_memory} \times \frac{\text{mamba\_fu
 
 客户端采用 `agentx-harness==1.0.7` 的 `agentx profile` 与本地 393 条 Weka 256K trace（`weka_trace`，`seed = 42`）。第 1 轮先以默认并发 `concurrency = 8`、`duration = 120s` 打通全链路并量化双池显存浪费：
 
-- **Warmup 阶段（`00:55:50` – `00:58:12 UTC`，耗时 141.4 s）**：AgentX 以零请求间隔、`max_tokens = 1` 向 8 条 lane 连续灌入 **87 条**长上下文轨迹请求预热缓存（全部成功，0 error）。
+- **Warmup 阶段（`00:55:50` – `00:58:12 UTC`，耗时 141.4 s；时间轴 `0–151 s` 含前 ~10 s 空载启动等待）**：AgentX 以零请求间隔、`max_tokens = 1` 向 8 条 lane 连续灌入 **87 条**长上下文轨迹请求预热缓存（全部成功，0 error）。
 - **Formal Profiling 阶段（`00:58:12` – `01:00:52 UTC`，名义 120 s + 40 s grace）**：按真实 Weka trace 到达间隔回放；受限于 120 s 短窗口与 `c = 8` 轻载，共发出 6 条请求、完成 5 条、1 条因 grace 超时取消。
 - **Drain 收尾**：压测结束后等待全部 8 个 TP rank 输出 `active = 0` 的干净样本后退出，全部 2,305 条采样通过恒等式校验。
 
@@ -73,7 +75,7 @@ $$\text{mamba\_budget} = \text{total\_rest\_memory} \times \frac{\text{mamba\_fu
 
 ### 3.2 两池静态配额与真实需求对照（单卡 TP0 口径，8 卡一致）
 
-| 指标（单卡） | Linear / Mamba 池 | Full-Attention / QSA 池 | 错配倍率 |
+| 指标（单卡） | Linear / Mamba 池 | Full-Attention / QSA 池 | 错配倍率 / 搁浅规模 |
 |---|---:|---:|---|
 | 静态预分配容量（`capacity`） | **8.481 GiB**（623 slots） | **9.333 GiB**（767,424 tokens） | 静态分配比 **1 : 1.10** |
 | 全程峰值总引用（`referenced` = active + evictable） | 1.906 GiB（**22.5%**，140 slots） | **9.331 GiB（100.0% 顶满）** | 总引用需求比 **1 : 4.9** |
@@ -97,15 +99,15 @@ $$\text{mamba\_budget} = \text{total\_rest\_memory} \times \frac{\text{mamba\_fu
 
 结合三面板对齐时间轴可以看到：
 
-1. **Warmup 突发高压期（`0–151 s`，虚线左侧）**：87 条长上下文请求集中涌入后，第 ~53 秒 `Full/QSA` 池触及 `9.33 GiB` 静态上限，同期下方等待队列 `#queue-req` 跃升至 **14** 并维持高位至 warmup 结束；其间 `Full/QSA` 活跃锁死最高达 `7.14 GiB`（76.5%），而中图 `Linear/Mamba` 池上方大片浅绿色区域（均值 `7.32 GiB/卡`、8 卡合计 **`58.6 GiB`**）完全闲置、无法被 Full 池借用。
-2. **Formal Profiling 轻载回放期（`151–312 s`，虚线右侧）**：进入 120 s 正式窗口后，由于 `concurrency = 8` 且按真实间隔发包，`#queue-req` 全程为 **0**、`#running-req` 仅 1–2 条、`Full/QSA` 活跃占用稳定在 `1.0–2.2 GiB`（11%–23%），粉色区域维持 99.5% 来自 RadixCache 保留的可驱逐前缀。即便在轻载稳态下，`Full/QSA` 与 `Linear` 的活跃均值比仍达 **`12.6 : 1`**（`1.005 vs 0.080 GiB`）、总引用比达 **`5.1 : 1`**（`9.286 vs 1.835 GiB`），远偏离 `1.1 : 1` 的静态分配比。
+1. **Warmup 突发高压期（`0–151 s`，虚线左侧）**：87 条长上下文请求集中涌入后，第 54 秒 `Full/QSA` 池触及 `9.33 GiB` 静态上限，同期下方等待队列 `#queue-req` 跃升至 **14** 并维持高位至 warmup 结束；其间 `Full/QSA` 活跃锁死最高达 `7.14 GiB`（76.5%），而中图 `Linear/Mamba` 池上方大片浅绿色区域（均值 `7.32 GiB/卡`、8 卡合计 **`58.6 GiB`**）完全闲置、无法被 Full 池借用。
+2. **Formal Profiling 轻载回放期（`151–312 s`，虚线右侧）**：进入 120 s 正式窗口后，由于 `concurrency = 8` 且按真实间隔发包，`#queue-req` 全程为 **0**、`#running-req` 仅 0–2 条、`Full/QSA` 活跃占用均值 `1.01 GiB` / 峰值 `2.15 GiB`（23.1%，活跃期多在 `1.0–2.2 GiB`、尾段回落至 `0.5 GiB` 并归零），粉色区域维持 99.5% 来自 RadixCache 保留的可驱逐前缀。即便在轻载稳态下，`Full/QSA` 与 `Linear` 的活跃均值比仍达 **`12.5 : 1`**（`1.005 vs 0.080 GiB`）、总引用比达 **`5.1 : 1`**（`9.286 vs 1.835 GiB`），远偏离 `1.1 : 1` 的静态分配比。
 
 *(参考端到端读数：正式 120 s 窗口完成 5 条长上下文请求，AgentX 报告 `output_token_throughput = 13.36 tok/s`、`TTFT P50 = 698.6 ms / P95 = 813.8 ms`、`ITL P50 = 59.7 ms`；因样本量过小且未饱和，仅作链路验收参考，不用于性能劣化结论。)*
 
 ## 四、核心结论
 
 1. **SGLang 静态双池在 `Qwen3.8-Flash-Next` 上存在显著的池间搁浅显存浪费**：默认 `mamba-full-memory-ratio = 0.9` 下，Linear/Mamba 池全程至少有 **6.575 GiB/卡（8 卡 52.60 GiB，占两池总缓存显存 36.9%）** 连 Radix 前缀缓存都未用上；在 Warmup 高压期与正式回放期内，平均纯空闲浪费分别达到总缓存显存的 **41.1%（58.55 GiB）** 与 **37.3%（53.17 GiB）**。
-2. **静态切分比与真实负载需求存在量级偏离**：两池静态配额接近对半（`1 : 1.10`），但真实长上下文负载下 Full/QSA 与 Linear 的活跃需求比高达 **12.6×（正式均值）至 26.2×（突发峰值）**，含前缀缓存总引用比亦达 **4.9×–5.1×**；Linear 池有 **96.8%** 的静态配额全程未被活跃请求使用。
+2. **静态切分比与真实负载需求存在量级偏离**：两池静态配额接近对半（`1 : 1.10`），但真实长上下文负载下 Full/QSA 与 Linear 的活跃需求比高达 **12.5×（正式均值）至 26.2×（突发峰值）**，含前缀缓存总引用比亦达 **4.9×–5.1×**；Linear 池有 **96.8%** 的静态配额全程未被活跃请求使用。
 3. **显存浪费直接压缩有效前缀缓存容量并提前触发排队边界**：由于两池物理隔离无法互借，总缓存池中近四成显存搁浅在闲置的 Linear 池内，直接把 `Full/QSA` 池可用于保留长前缀的容量压低了一半，使系统在突发高压或更高并发下更早撞上 Radix 驱逐与准入排队上限；且静态比例对并发度、上下文长度及是否开启 MTP 高度敏感，难以靠固定经验值一劳永逸配平。
 
 ## 五、实验说明、适用边界与后续计划
