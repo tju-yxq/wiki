@@ -10,7 +10,7 @@
 - [block size 实测进展](/notes/ai-infra/block-size-weekly)：Qwen3.5-2B/9B 上块大小推导、显存容量曲线（块翻倍容量降 32.7%）、吞吐性能、块内复用与 TP 对照实测
 - [SWA/Full 模型 block size 实测进展（Gemma 4）](/notes/ai-infra/block-size-gemma4)：纯注意力（25 滑窗 + 5 全局）模型上块大小的端到端与注意力 kernel 实测（TTFT +16.6%、TPOT 持平、容量 −34.3%；受控重测确认块大小对 prefill/decode 计算内核耗时无影响）
 - [Qwen3.8 KV 预算与吞吐实测](/notes/ai-infra/qwen38-kv-budget)：AgentX 长上下文负载下每卡 KV 预算 1.0B0–1.3B0 的跨并发实测（全量输出口径：并发 16 未饱和 +13.3%、并发 18 临界峰值 +15.2% 达 537.4 tok/s、并发 20 超线性收益 +37.0% 达 559.7 tok/s、并发 24 过载跌至 144.8 tok/s，饱和拐点位于 18–20 之间）
-- [SGLang 静态双池显存失衡实测（Qwen3.8-Flash-Next）](/notes/ai-infra/sglang-hybrid-pool)：8×A800 + AgentX Weka 256K 实测 SGLang 静态切分 Linear/Mamba 池与 Full/QSA 池的显存压力错配（默认 ratio=0.9 下 Full 池 84.8% 时间顶满 ≥95% 引发排队，同期 Linear 池 79.7%–85.9% / 8 卡 54.1–58.3 GiB 搁浅闲置）
+- [SGLang 静态双池显存失衡实测（Qwen3.8-Flash-Next）](/notes/ai-infra/sglang-hybrid-pool)：8×A800 + AgentX Weka 256K 实测 SGLang 静态切分 Linear/Mamba 池与 Full/QSA 池的结构性错配（严格区分 Warmup 与正式窗口、active 与 Radix 可驱逐缓存：默认 ratio=0.9 下 Linear 池全程 77.5%–86.3% / 8 卡 53–59 GiB 搁浅空闲，活跃需求比达 12.6×–26.2×）
 
 ## 计划中的笔记
 
