@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>MFlashKV GPU 直发 RDMA 敲远端门铃</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:#ffffff;color:#0f172a;font-size:13px;line-height:1.55;padding:14px 16px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+.bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.title{font-size:14px;font-weight:700;color:#0f172a}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+button{font-family:inherit;font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid #cbd5e1;
+  background:#fff;color:#1e293b;cursor:pointer;transition:all .15s ease}
+button:hover{border-color:#2563eb;color:#2563eb}
+button.on{background:#2563eb;color:#fff;border-color:#2563eb}
+button.on-p{background:#7c3aed;color:#fff;border-color:#7c3aed}
+.box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+.note{margin-top:10px;padding:9px 12px;border-radius:6px;background:#f8fafc;border-left:3.5px solid #2563eb;font-size:12.5px;color:#1e293b}
+.note.purple{border-left-color:#7c3aed}
+.muted{color:#64748b;font-size:12px}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:-apple-system,"PingFang SC","Hiragino Sans GB",sans-serif;fill:#0f172a;font-size:11.5px}
+svg .sm{fill:#475569;font-size:10.5px}
+.node{transition:opacity .25s ease}
+.dim{opacity:.18}
+.hi rect{stroke:#d97706 !important;stroke-width:2.8 !important}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:740px){.grid2{grid-template-columns:1fr}}
+code{font-family:ui-monospace,Menlo,monospace;background:#e2e8f0;padding:1px 4px;border-radius:3px;font-size:11.5px}
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <div class="title">交互图 3：MFlashKV 全 GPU 发起单边 RDMA 敲远端 NVMe 门铃（零 CPU 介入）</div>
+  <div class="tabs">
+    <button id="prev">上一步</button>
+    <button id="next" class="on-p">下一步</button>
+    <button id="auto">自动播放</button>
+  </div>
+</div>
+<div class="box">
+  <svg id="ioSvg" viewBox="0 0 880 300"></svg>
+</div>
+<div class="tabs" id="stabs" style="margin-top:8px"></div>
+<div class="note purple" id="note"></div>
+
+<script>
+const steps=[
+  {n:'① 构造 64B SQE', phase:'issue', active:0,
+   d:'<b>issue 内核启动（第 ℓ−2 层 MoE 旁）：</b>规划器已把未命中块 ID、SSD LBA 和目标 HBM 槽号写入<b>设备内存</b>。GPU 线程直接读取设备内存，为每个缺失的 4 KiB 块构造一条 64 字节 NVMe 读命令（SQE），按目标 SSD 专属队列分组打包。'},
+  {n:'② RDMA 写远端 SQ', phase:'issue', active:1,
+   d:'<b>提交链第 1 步（单边 RDMA Write）：</b>GPU 经 DOCA GPUNetIO 直接驱动本地 RNIC，把整批 64 字节 NVMe 命令通过单边 RDMA 写入远端存储节点暴露出来的提交队列（SQ）尾部。<b>两端 CPU 均不参与。</b>'},
+  {n:'③ 8B 回读 + 敲 SQ 门铃', phase:'issue', active:2,
+   d:'<b>提交链第 2–3 步（保序与触发）：</b>先对远端 SQ 做一次 8 字节 RDMA Read 确保命令已落地可见，再执行一次<b>带栅栏（fenced）的 4 字节 SQ 尾门铃写</b>（以 PCIe P2P 写直达 SSD 控制器）。随后 <code>issue</code> 内核<b>立刻返回退出，绝不占用 GPU SM 轮询！</b>'},
+  {n:'④ SSD 自主 DMA (重叠期)', phase:'ssd', active:3,
+   d:'<b>GPU 满速算第 ℓ−1 层：</b>远端 NVMe SSD 控制器收到门铃后自主取命令，从闪存读出 4 KiB 页并 DMA 到有界暂存槽（staging slot），写完数据后再发布完成条目（CQ）。32 块盘条带化并行，均摊到每块仅 <b>2.1 µs</b>（单页 40 µs）。'},
+  {n:'⑤ finish 一条链收 CQ + 搬页', phase:'finish', active:4,
+   d:'<b>省掉一次网络往返的融合链：</b>进入第 ℓ 层注意力前，<code>finish</code> 内核提交第二条 RDMA 链——同时<b>读回 CQ 条目</b>并<b>带栅栏地把 4 KiB 页从远端暂存槽直接搬进预留的 HBM LRU 槽</b>。'},
+  {n:'⑥ 校验并敲 CQ 头门铃', phase:'finish', active:5,
+   d:'<b>回收并交付注意力：</b>GPU 校验命令 ID、相位位与状态，确认所有缺失页在 HBM 可见后，发一次 4 字节 CQ 头门铃写回收整个批次，随即放行第 ℓ 层稀疏注意力开算。整个解码步始终留在同一张 CUDA Graph 内。'}
+];
+let cur=0, timer=null;
+const stabs=document.getElementById('stabs');
+steps.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.n;b.onclick=()=>{cur=i;draw()};stabs.appendChild(b)});
+
+function draw(){
+  const s=steps[cur];
+  const cols=[
+    {x:100, t:'解码 GPU (SM + HBM)', sub:'issue / finish 内核'},
+    {x:300, t:'GPU 侧 RNIC', sub:'DOCA GPUNetIO'},
+    {x:535, t:'存储侧 SQ / CQ / 暂存槽', sub:'mflashkv_target.ko 暴露'},
+    {x:770, t:'远端 NVMe SSD', sub:'32 盘 4 KiB 条带化'}
+  ];
+  let g='<defs><marker id="aP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker><marker id="aG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#16a34a"/></marker><marker id="aO" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker><marker id="aR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker></defs>';
+
+  // CPU bypass badge
+  g+='<rect x="650" y="264" width="218" height="26" rx="5" fill="#f1f5f9" stroke="#cbd5e1" stroke-dasharray="4 3"/>';
+  g+='<text x="759" y="281" text-anchor="middle" class="sm">两端主机 CPU：全程旁观 (0 逐 I/O 开销)</text>';
+
+  cols.forEach(c=>{
+    g+=`<rect x="${c.x-88}" y="8" width="176" height="36" rx="6" fill="#fff" stroke="#cbd5e1" stroke-width="1.3"/>`;
+    g+=`<text x="${c.x}" y="23" text-anchor="middle" font-weight="700">${c.t}</text>`;
+    g+=`<text x="${c.x}" y="38" text-anchor="middle" class="sm">${c.sub}</text>`;
+    g+=`<line x1="${c.x}" y1="44" x2="${c.x}" y2="256" stroke="#cbd5e1" stroke-dasharray="4 4"/>`;
+  });
+
+  // Phase bands
+  g+=`<rect x="10" y="52" width="860" height="92" rx="6" fill="#f5f3ff" opacity="${s.phase==='issue'?0.95:0.4}"/>`;
+  g+=`<text x="18" y="68" font-weight="700" fill="#6d28d9">Submit (issue)</text>`;
+  g+=`<rect x="10" y="150" width="860" height="42" rx="6" fill="#fef2f2" opacity="${s.phase==='ssd'?0.95:0.4}"/>`;
+  g+=`<text x="18" y="166" font-weight="700" fill="#b91c1c">重叠期 (ℓ-1)</text>`;
+  g+=`<rect x="10" y="198" width="860" height="58" rx="6" fill="#ecfdf5" opacity="${s.phase==='finish'?0.95:0.4}"/>`;
+  g+=`<text x="18" y="214" font-weight="700" fill="#15803d">Complete (finish)</text>`;
+
+  const arrows=[
+    {y:82, x1:100, x2:296, c:'#7c3aed', m:'aP', lbl:'① 读设备内存未命中列表 → 构造 64B SQE 提交给 RNIC'},
+    {y:106, x1:300, x2:531, c:'#7c3aed', m:'aP', lbl:'② 单边 RDMA Write：批量写入远端 SQ 尾部'},
+    {y:132, x1:300, x2:766, c:'#d97706', m:'aO', lbl:'③ 8B 回读 SQ 保序 + 带栅栏写 4B SQ 尾门铃 → issue 立刻退出'},
+    {y:176, x1:770, x2:539, c:'#dc2626', m:'aR', lbl:'④ SSD 读 4 KiB 页 → DMA 暂存槽 → 写 CQ'},
+    {y:222, x1:535, x2:104, c:'#16a34a', m:'aG', lbl:'⑤ 一条融合 RDMA 链：读 CQ 条目 + 带栅栏搬 4 KiB 页直达预留 HBM 槽'},
+    {y:246, x1:100, x2:531, c:'#16a34a', m:'aG', lbl:'⑥ 校验命令 ID / 相位位 → 写 CQ 头门铃回收 → 放行 ℓ 层稀疏注意力'}
+  ];
+  arrows.forEach((a,i)=>{
+    const on=(i===s.active), past=(i<s.active);
+    const op=on?1:(past?0.55:0.22);
+    const lw=on?3:1.6;
+    g+=`<g opacity="${op}">`;
+    g+=`<line x1="${a.x1}" y1="${a.y}" x2="${a.x2}" y2="${a.y}" stroke="${a.c}" stroke-width="${lw}" marker-end="url(#${a.m})"/>`;
+    const tx=Math.min(a.x1,a.x2)+12;
+    g+=`<text x="${tx}" y="${a.y-5}" font-weight="${on?700:400}" fill="${on?a.c:'#334155'}">${a.lbl}</text>`;
+    g+=`</g>`;
+  });
+
+  document.getElementById('ioSvg').innerHTML=g;
+  [...stabs.children].forEach((b,i)=>b.classList.toggle('on-p',i===cur));
+  document.getElementById('note').innerHTML=s.d;
+}
+document.getElementById('next').onclick=()=>{cur=(cur+1)%steps.length;draw()};
+document.getElementById('prev').onclick=()=>{cur=(cur-1+steps.length)%steps.length;draw()};
+document.getElementById('auto').onclick=e=>{
+  if(timer){clearInterval(timer);timer=null;e.target.textContent='自动播放';e.target.classList.remove('on-p');return}
+  e.target.textContent='停止播放';e.target.classList.add('on-p');
+  timer=setInterval(()=>{cur=(cur+1)%steps.length;draw()},2400);
+};
+draw();
+</script>
+</body>
+</html>

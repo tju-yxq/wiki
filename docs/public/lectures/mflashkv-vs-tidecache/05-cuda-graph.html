@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>CUDA Graph 兼容机制对比</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:#ffffff;color:#0f172a;font-size:13px;line-height:1.55;padding:14px 16px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+.bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.title{font-size:14px;font-weight:700;color:#0f172a}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+button{font-family:inherit;font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid #cbd5e1;
+  background:#fff;color:#1e293b;cursor:pointer;transition:all .15s ease}
+button:hover{border-color:#2563eb;color:#2563eb}
+button.on{background:#2563eb;color:#fff;border-color:#2563eb}
+button.on-p{background:#7c3aed;color:#fff;border-color:#7c3aed}
+.box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+.note{margin-top:10px;padding:9px 12px;border-radius:6px;background:#f8fafc;border-left:3.5px solid #2563eb;font-size:12.5px;color:#1e293b}
+.note.purple{border-left-color:#7c3aed}
+.muted{color:#64748b;font-size:12px}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:-apple-system,"PingFang SC","Hiragino Sans GB",sans-serif;fill:#0f172a;font-size:11.5px}
+svg .sm{fill:#475569;font-size:10.5px}
+.node{transition:opacity .25s ease}
+.dim{opacity:.18}
+.hi rect{stroke:#d97706 !important;stroke-width:2.8 !important}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:740px){.grid2{grid-template-columns:1fr}}
+code{font-family:ui-monospace,Menlo,monospace;background:#e2e8f0;padding:1px 4px;border-radius:3px;font-size:11.5px}
+
+.row{display:grid;grid-template-columns:86px 1fr;align-items:center;gap:8px;margin-bottom:7px}
+.lbl{font-size:11.5px;font-weight:600;color:#475569}
+.trk{display:flex;gap:3px}
+.seg{height:32px;border-radius:5px;display:flex;align-items:center;justify-content:center;padding:0 6px;
+  font-size:11px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg.light{background:#f1f5f9 !important;color:#475569;border:1px dashed #cbd5e1}
+.badge{font-size:11px;padding:2px 8px;border-radius:999px;background:#f1f5f9;border:1px solid #cbd5e1;color:#475569}
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <div class="title">交互图 5：CUDA Graph 兼容方案对比</div>
+  <div class="tabs" id="tabs"></div>
+</div>
+<div class="box" id="view"></div>
+<div class="note" id="note"></div>
+
+<script>
+const items=[
+  {tab:'TideCache (CPU + Flag)',name:'TideCache：图外动态发拷贝 + 图内固定 Flag 握手',badge:'前提：步前地址已知',cls:'',
+   rows:[
+     ['Host CPU',[{w:15,c:'#d97706',t:'发首批 H2D'},{w:12,c:'#2563eb',t:'launch 整图'},{w:23,c:'#d97706',t:'图外发剩余层 H2D'},{w:50,t:'空闲 / 准备下一批',light:1}]],
+     ['GPU 解码图',[{w:15,g:1},{w:85,c:'#2563eb',t:'一张完整 CUDA Graph（每层前后嵌 1-warp 等待 Ready / 发布 Free）'}]],
+     ['H2D 拷贝流',[{w:13,c:'#7c3aed',t:'KV1,2'},{w:25,c:'#7c3aed',t:'等 Free → 拷 KV3 → Ready'},{w:25,c:'#7c3aed',t:'等 Free → 拷 KV4 → Ready'},{w:37,c:'#7c3aed',t:'后续动态区间拷贝'}]]
+   ],
+   d:'<b>设计巧思：</b>每步的流式前缀地址和长度都在变，不能写死在图里；TideCache 把可变拷贝放在图外由 CPU 异步提交，图内只捕获固定地址的 <code>Free/Ready</code> 轮询核，既不切碎解码图又避免搬运无效数据。'},
+  {tab:'MFlashKV (全 GPU 进图)',name:'MFlashKV：全 GPU 发起，I/O 内核直接捕获进图内',badge:'前提：步中动态知址',cls:' purple',
+   rows:[
+     ['Host CPU',[{w:12,c:'#2563eb',t:'launch 整图'},{w:88,c:'#16a34a',t:'全程不介入逐层 I/O！异步准备下一步批次、调度与后处理'}]],
+     ['GPU 解码图',[{w:100,c:'#7c3aed',t:'一张完整 CUDA Graph：索引 → LRU 规划写设备内存 → issue 读设备内存发 RDMA → 算下层 → finish 收页'}]],
+     ['远端 SSD',[{w:22,g:1},{w:78,c:'#dc2626',t:'收到 GPU 门铃后自主 DMA 到暂存槽（远端 CPU 同样零介入）'}]]
+   ],
+   d:'<b>为什么必须全 GPU：</b>稀疏未命中块是在第 ℓ−2 层才由 GPU 现场算出的。把块表、LBA、目标槽全放设备内存，<code>issue/finish</code> 直接读设备内存，<b>未命中数每步不同仍可重放同一张图</b>，完整保留异步 CPU 调度。'},
+  {tab:'反面教材 (稀疏 + CPU)',name:'反面教材：若稀疏卸载硬用 CPU 发起 I/O',badge:'为何行不通',cls:'',
+   rows:[
+     ['Host CPU',[{w:10,g:1},{w:9,c:'#dc2626',t:'同步+发'},{w:12,g:1},{w:9,c:'#dc2626',t:'同步+发'},{w:12,g:1},{w:9,c:'#dc2626',t:'同步+发'},{w:12,g:1},{w:9,c:'#dc2626',t:'同步+发'},{w:18,t:'逐层陪跑…',light:1}]],
+     ['GPU 计算',[{w:10,c:'#2563eb',t:'子图 1'},{w:9,g:1},{w:12,c:'#2563eb',t:'子图 2'},{w:9,g:1},{w:12,c:'#2563eb',t:'子图 3'},{w:9,g:1},{w:12,c:'#2563eb',t:'子图 4'},{w:9,g:1},{w:18,c:'#64748b',t:'68 层碎成 68 段'}]]
+   ],
+   d:'<b>关键路径崩塌：</b>CPU 每层必须等 GPU 拷回未命中列表才能发读请求，导致每层 GPU–CPU 同步、CUDA Graph 碎成 68 次独立 launch，现代引擎的异步 CPU 调度完全失效。'}
+];
+let cur=0; const tabs=document.getElementById('tabs');
+items.forEach((it,i)=>{const b=document.createElement('button');b.textContent=it.tab;b.onclick=()=>{cur=i;go()};tabs.appendChild(b)});
+function go(){
+  const it=items[cur];
+  [...tabs.children].forEach((b,i)=>{b.className=i===cur?(cur===1?'on-p':'on'):''});
+  document.getElementById('view').innerHTML=`<div class="bar" style="margin-bottom:8px"><div style="font-weight:700;font-size:13px">${it.name}</div><span class="badge">${it.badge}</span></div>`+
+    it.rows.map(([l,segs])=>`<div class="row"><div class="lbl">${l}</div><div class="trk">${segs.map(s=>s.g?`<div style="width:${s.w}%"></div>`:`<div class="seg ${s.light?'light':''}" style="width:${s.w}%;background:${s.c||''}">${s.t}</div>`).join('')}</div></div>`).join('');
+  const n=document.getElementById('note'); n.className='note'+it.cls; n.innerHTML=it.d;
+}
+go();
+</script>
+</body>
+</html>

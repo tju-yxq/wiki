@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>带宽与命中率实时模拟器</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:#ffffff;color:#0f172a;font-size:13px;line-height:1.55;padding:14px 16px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+.bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.title{font-size:14px;font-weight:700;color:#0f172a}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+button{font-family:inherit;font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid #cbd5e1;
+  background:#fff;color:#1e293b;cursor:pointer;transition:all .15s ease}
+button:hover{border-color:#2563eb;color:#2563eb}
+button.on{background:#2563eb;color:#fff;border-color:#2563eb}
+button.on-p{background:#7c3aed;color:#fff;border-color:#7c3aed}
+.box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+.note{margin-top:10px;padding:9px 12px;border-radius:6px;background:#f8fafc;border-left:3.5px solid #2563eb;font-size:12.5px;color:#1e293b}
+.note.purple{border-left-color:#7c3aed}
+.muted{color:#64748b;font-size:12px}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:-apple-system,"PingFang SC","Hiragino Sans GB",sans-serif;fill:#0f172a;font-size:11.5px}
+svg .sm{fill:#475569;font-size:10.5px}
+.node{transition:opacity .25s ease}
+.dim{opacity:.18}
+.hi rect{stroke:#d97706 !important;stroke-width:2.8 !important}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:740px){.grid2{grid-template-columns:1fr}}
+code{font-family:ui-monospace,Menlo,monospace;background:#e2e8f0;padding:1px 4px;border-radius:3px;font-size:11.5px}
+
+.sliders{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:10px 0 12px}
+@media(max-width:740px){.sliders{grid-template-columns:1fr}}
+.sl-item{display:flex;flex-direction:column;gap:4px;font-size:12px}
+.sl-head{display:flex;justify-content:space-between;color:#475569}
+.sl-head b{color:#0f172a;font-family:ui-monospace,Menlo,monospace}
+input[type=range]{width:100%;accent-color:#2563eb}
+.card{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+.card-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.pill{font-size:11px;padding:2px 8px;border-radius:4px;color:#fff;font-weight:600}
+.kpis{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:6px}
+.kpi{background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:7px 9px}
+.kpi .k{font-size:11px;color:#64748b}
+.kpi .v{font-size:15px;font-weight:700;font-family:ui-monospace,Menlo,monospace;margin-top:2px}
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <div class="title">交互图 6：带宽与命中率实时算账模拟器</div>
+  <div class="tabs" id="presets"></div>
+</div>
+<div class="sliders">
+  <div class="sl-item"><div class="sl-head"><span>持续链路带宽 (BW)</span><b id="bwV">200 GB/s</b></div><input id="bw" type="range" min="15" max="400" step="5" value="200"></div>
+  <div class="sl-item"><div class="sl-head"><span>单步解码时间 (T)</span><b id="tV">15 ms</b></div><input id="tt" type="range" min="5" max="60" step="1" value="15"></div>
+  <div class="sl-item"><div class="sl-head"><span>MFlashKV LRU 命中率</span><b id="hV">91.5%</b></div><input id="hh" type="range" min="50" max="98" step="0.5" value="91.5"></div>
+</div>
+<div class="grid2" id="cards"></div>
+<div class="note" id="note"></div>
+
+<script>
+const pre=[
+  {n:'A800 PCIe 4.0 (~25 GB/s)',bw:25,t:18},
+  {n:'H800 PCIe 5.0 (~50 GB/s)',bw:50,t:15},
+  {n:'GB300 C2C (~200 GB/s)',bw:200,t:15},
+  {n:'GH200 标定 (400 GB/s)',bw:400,t:13}
+];
+const bw=document.getElementById('bw'), tt=document.getElementById('tt'), hh=document.getElementById('hh');
+const pbox=document.getElementById('presets');
+pre.forEach((p,i)=>{const b=document.createElement('button');b.textContent=p.n;b.onclick=()=>{bw.value=p.bw;tt.value=p.t;calc(i)};pbox.appendChild(b)});
+
+function calc(pi){
+  const BW=+bw.value, T=+tt.value, hit=+hh.value/100;
+  document.getElementById('bwV').textContent=BW+' GB/s';
+  document.getElementById('tV').textContent=T+' ms';
+  document.getElementById('hV').textContent=(hit*100).toFixed(1)+'%';
+  [...pbox.children].forEach((b,i)=>b.classList.toggle('on',i===pi));
+
+  const L=18, b=2048, M=2, D=147648, eta=0.9;
+  const C=(eta*BW*1e9*(T*1e-3))/(L*b);
+  const r=(C*(1-M/L))/D*100;
+  const tOk=r>=25;
+
+  const B=64, uniq=300;
+  const missBlk=Math.round(B*uniq*(1-hit));
+  const missMB=(missBlk*4)/1024;
+  const fetchMs=0.04+(missMB*1024*1024)/(Math.min(BW,120)*1e9)*1000+(missBlk/1800)*0.12;
+  const winMs=T/18;
+  const mOk=fetchMs<=winMs;
+
+  document.getElementById('cards').innerHTML=`
+    <div class="card">
+      <div class="card-h"><b style="color:#1d4ed8">TideCache Streamer（L2 密集重搬）</b><span class="pill" style="background:${tOk?'#16a34a':'#dc2626'}">${tOk?'容量增益显著':'带宽严重受限'}</span></div>
+      <div class="kpis">
+        <div class="kpi"><div class="k">单步可隐藏流式行数 C</div><div class="v">${(C/1000).toFixed(1)}K tok</div></div>
+        <div class="kpi"><div class="k">相对有效容量增益 r</div><div class="v" style="color:${tOk?'#16a34a':'#dc2626'}">+${r.toFixed(1)}%</div></div>
+      </div>
+      <div class="muted">按论文 GPT-OSS-120B (L=18, b=2 KiB, D=147.6K, η=0.9) 计算，增益与 BW 严格线性成正比。</div>
+    </div>
+    <div class="card">
+      <div class="card-h"><b style="color:#6d28d9">MFlashKV（L3 稀疏 + 全局 LRU）</b><span class="pill" style="background:${mOk?'#16a34a':'#d97706'}">${mOk?'可藏进单层窗':'逼近/超出窗口'}</span></div>
+      <div class="kpis">
+        <div class="kpi"><div class="k">64 并发单层未命中读取</div><div class="v">${missBlk} 块 (${missMB.toFixed(1)} MiB)</div></div>
+        <div class="kpi"><div class="k">估算拉取耗时 / 单层窗</div><div class="v" style="color:${mOk?'#16a34a':'#d97706'}">${fetchMs.toFixed(2)} / ${winMs.toFixed(2)} ms</div></div>
+      </div>
+      <div class="muted">按每请求每层去重 300 块 × 4 KiB 估算；若命中率跌到 70%，单层读取量暴涨 3.5×。</div>
+    </div>`;
+
+  document.getElementById('note').innerHTML = BW<=60
+    ? `<b>推演结论：</b>在 <b>${BW} GB/s</b>（普通 PCIe 服务器）下，TideCache 每步全量重搬的有效容量增益仅剩 <b>+${r.toFixed(1)}%</b>；而只要 LRU 命中率维持在 <b>90%+</b>，MFlashKV 式的稀疏按需拉取每层只搬 <b>${missMB.toFixed(1)} MiB</b>，仍可藏进窗口。`
+    : `<b>推演结论：</b>在 <b>${BW} GB/s</b> 超级芯片带宽下，TideCache 可获得 <b>+${r.toFixed(1)}%</b> 有效容量增益；点上方 <b>A800 PCIe 4.0</b> 即可直观对比普通服务器上的落差。`;
+}
+[bw,tt,hh].forEach(e=>e.oninput=()=>calc(-1));
+calc(2);
+</script>
+</body>
+</html>

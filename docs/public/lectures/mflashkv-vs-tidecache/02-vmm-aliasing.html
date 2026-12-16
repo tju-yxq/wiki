@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>TideCache VMM 别名映射双槽覆写</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:#ffffff;color:#0f172a;font-size:13px;line-height:1.55;padding:14px 16px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+.bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.title{font-size:14px;font-weight:700;color:#0f172a}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+button{font-family:inherit;font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid #cbd5e1;
+  background:#fff;color:#1e293b;cursor:pointer;transition:all .15s ease}
+button:hover{border-color:#2563eb;color:#2563eb}
+button.on{background:#2563eb;color:#fff;border-color:#2563eb}
+button.on-p{background:#7c3aed;color:#fff;border-color:#7c3aed}
+.box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+.note{margin-top:10px;padding:9px 12px;border-radius:6px;background:#f8fafc;border-left:3.5px solid #2563eb;font-size:12.5px;color:#1e293b}
+.note.purple{border-left-color:#7c3aed}
+.muted{color:#64748b;font-size:12px}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:-apple-system,"PingFang SC","Hiragino Sans GB",sans-serif;fill:#0f172a;font-size:11.5px}
+svg .sm{fill:#475569;font-size:10.5px}
+.node{transition:opacity .25s ease}
+.dim{opacity:.18}
+.hi rect{stroke:#d97706 !important;stroke-width:2.8 !important}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:740px){.grid2{grid-template-columns:1fr}}
+code{font-family:ui-monospace,Menlo,monospace;background:#e2e8f0;padding:1px 4px;border-radius:3px;font-size:11.5px}
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <div class="title">交互图 2：TideCache VMM 别名映射与双槽位覆写微观演示</div>
+  <div class="tabs">
+    <button id="prev">上一步</button>
+    <button id="next" class="on">下一步</button>
+    <button id="auto">自动播放</button>
+  </div>
+</div>
+<div class="box">
+  <svg id="vmmSvg" viewBox="0 0 880 285"></svg>
+</div>
+<div class="tabs" id="stabs" style="margin-top:8px"></div>
+<div class="note" id="note"></div>
+
+<script>
+const steps=[
+  {n:'1. 启动期别名映射', read:-1, write:-1, slotA:'KV1 (预灌就绪)', slotB:'KV2 (预灌就绪)', fA:'Ready', fB:'Ready',
+   d:'<b>零改动逐层张量接口的秘密：</b>启动时通过 CUDA VMM <code>cuMemMap</code>，把流式区 6 个全局层（实际为 L 层）的虚拟地址按 <code>(ℓ-1) mod 2</code> 固定<b>别名映射</b>到仅 2 个物理槽位（槽 A、槽 B）。物理显存只占完整多层的 <code>2/L</code>，但上层注意力算子仍按原逐层张量寻址，完全无感知。'},
+  {n:'2. 读 KV1 (槽 A)', read:0, write:-1, slotA:'KV1 [正在被 Attn 读取]', slotB:'KV2 (等待读取)', fA:'Reading', fB:'Ready',
+   d:'<b>读取第 1 全局层：</b>图内 1-warp 辅助核检查 <code>Ready(A)</code> 通过并清零标志位，KV1 注意力直接通过 KV1 虚拟张量读取物理槽 A。此时槽 B 已经装好 KV2 随时待命。'},
+  {n:'3. 释放槽 A → H2D 覆写 KV3', read:-1, write:2, slotA:'KV3 [H2D 正在覆写槽 A]', slotB:'KV2 (即将读取)', fA:'Free → H2D', fB:'Ready',
+   d:'<b>触发 Free(A) 握手：</b>KV1 最后一次读取结束，辅助核发布 <code>Free(A)</code>。GPU 进入中间的 BSL（Mamba/SWA）层计算，同时 H2D 拷贝流收到 <code>Free(A)</code> 后，立刻把主机内存的 <b>KV3 覆写进物理槽 A</b>（KV1 数据就此丢失，不缓存）。'},
+  {n:'4. 读 KV2 (槽 B) + 持续灌 KV3', read:1, write:2, slotA:'KV3 [H2D 即将灌完 → Ready]', slotB:'KV2 [正在被 Attn 读取]', fA:'H2D → Ready', fB:'Reading',
+   d:'<b>双缓冲真正重叠：</b>GPU 读取槽 B 中的 KV2，同时 H2D 拷贝流仍在往槽 A 灌 KV3，读写不同物理页，互不阻塞。KV2 读完后同样发布 <code>Free(B)</code>。'},
+  {n:'5. 读 KV3 (槽 A) + H2D 覆写 KV4', read:2, write:3, slotA:'KV3 [正在被 Attn 读取]', slotB:'KV4 [H2D 正在覆写槽 B]', fA:'Reading', fB:'Free → H2D',
+   d:'<b>无缝接力：</b>槽 A 灌完发布 <code>Ready(A)</code>，KV3 注意力零停顿开算；同时槽 B 已被 <code>Free(B)</code> 释放，H2D 立刻把 <b>KV4 覆写进槽 B</b>。如此交替推进直到第 L 层。'},
+  {n:'6. 下一个 Decode 步的代价', read:4, write:5, slotA:'KV5 [已覆盖 KV1/KV3]', slotB:'KV6 [已覆盖 KV2/KV4]', fA:'Reading', fB:'Free → H2D',
+   d:'<b>无状态管道的硬伤：</b>整个 Decode 步跑完后，槽 A/B 里只剩最后两层的数据，前面的 KV1–KV4 全被覆盖了。因此<b>下一个生成 token 到来时，整段历史前缀必须从 Host DRAM 再次从头搬一遍</b>——这就是 TideCache 极度依赖 200 GB/s NVLink-C2C 的根本原因。'}
+];
+let cur=0, timer=null;
+const stabs=document.getElementById('stabs');
+steps.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.n;b.onclick=()=>{cur=i;draw()};stabs.appendChild(b)});
+
+function draw(){
+  const s=steps[cur];
+  let g='<defs><marker id="aB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/></marker><marker id="aC" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#0284c7"/></marker><marker id="aO" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker></defs>';
+  g+='<text x="15" y="18" font-weight="700" fill="#1e293b">① 逐层虚拟地址视图（上层算子可见，共 L 层）</text>';
+  g+='<text x="410" y="18" font-weight="700" fill="#1e293b">② 物理 HBM 槽位（仅 M = 2 个）</text>';
+  g+='<text x="695" y="18" font-weight="700" fill="#1e293b">③ Host DRAM (L2)</text>';
+
+  for(let i=0;i<6;i++){
+    const y=32+i*40, isA=(i%2===0), isR=(s.read===i), isW=(s.write===i);
+    const stroke=isR?'#16a34a':isW?'#d97706':(isA?'#2563eb':'#0284c7');
+    const fill=isR?'#dcfce7':isW?'#fef3c7':(isA?'#eff6ff':'#f0f9ff');
+    const lw=(isR||isW)?2.5:1.2;
+    g+=`<rect x="15" y="${y}" width="215" height="32" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${lw}"/>`;
+    g+=`<text x="26" y="${y+20}" font-weight="700">Layer KV${i+1} 虚拟张量</text>`;
+    g+=`<text x="220" y="${y+20}" text-anchor="end" class="sm">${isR?'← Attn 读取':isW?'← H2D 写入':(isA?'映射→槽A':'映射→槽B')}</text>`;
+    const ty=isA?92:202;
+    g+=`<path d="M230,${y+16} C305,${y+16} 315,${ty} 404,${ty}" fill="none" stroke="${stroke}" stroke-width="${(isR||isW)?2.4:1.1}" stroke-dasharray="${(isR||isW)?'':'4 3'}" opacity="${(isR||isW)?1:0.55}" marker-end="url(#${isA?'aB':'aC'})"/>`;
+  }
+
+  // Slot A & B
+  const aAct=(s.read%2===0&&s.read>=0)||(s.write%2===0&&s.write>=0);
+  const bAct=(s.read%2===1)||(s.write%2===1);
+  g+=`<rect x="408" y="48" width="210" height="88" rx="8" fill="${aAct?'#dbeafe':'#f8fafc'}" stroke="${aAct?'#2563eb':'#94a3b8'}" stroke-width="${aAct?2.6:1.4}"/>`;
+  g+=`<text x="513" y="72" text-anchor="middle" font-weight="700" fill="#1d4ed8">物理槽 A（奇数层共用）</text>`;
+  g+=`<text x="513" y="95" text-anchor="middle">${s.slotA}</text>`;
+  g+=`<text x="513" y="118" text-anchor="middle" class="sm">Flag 状态：${s.fA}</text>`;
+
+  g+=`<rect x="408" y="158" width="210" height="88" rx="8" fill="${bAct?'#e0f2fe':'#f8fafc'}" stroke="${bAct?'#0284c7':'#94a3b8'}" stroke-width="${bAct?2.6:1.4}"/>`;
+  g+=`<text x="513" y="182" text-anchor="middle" font-weight="700" fill="#0369a1">物理槽 B（偶数层共用）</text>`;
+  g+=`<text x="513" y="205" text-anchor="middle">${s.slotB}</text>`;
+  g+=`<text x="513" y="228" text-anchor="middle" class="sm">Flag 状态：${s.fB}</text>`;
+
+  // Host DRAM
+  g+=`<rect x="695" y="48" width="170" height="198" rx="8" fill="#fff" stroke="#64748b" stroke-width="1.4"/>`;
+  g+=`<text x="780" y="70" text-anchor="middle" font-weight="700">完整历史前缀</text>`;
+  for(let i=0;i<6;i++){
+    const y=82+i*25, w=(s.write===i);
+    g+=`<rect x="709" y="${y}" width="142" height="20" rx="4" fill="${w?'#fef3c7':'#f1f5f9'}" stroke="${w?'#d97706':'#cbd5e1'}" stroke-width="${w?2:1}"/>`;
+    g+=`<text x="780" y="${y+14}" text-anchor="middle" class="sm" font-weight="${w?700:400}">Host KV${i+1}</text>`;
+  }
+  if(s.write>=0){
+    const hy=92+s.write*25, ty=(s.write%2===0)?92:202;
+    g+=`<path d="M695,${hy} C655,${hy} 655,${ty} 622,${ty}" fill="none" stroke="#d97706" stroke-width="2.5" marker-end="url(#aO)"/>`;
+    g+=`<text x="658" y="${(hy+ty)/2-6}" text-anchor="middle" font-weight="700" fill="#b45309">H2D</text>`;
+  }
+
+  document.getElementById('vmmSvg').innerHTML=g;
+  [...stabs.children].forEach((b,i)=>b.classList.toggle('on',i===cur));
+  document.getElementById('note').innerHTML=s.d;
+}
+document.getElementById('next').onclick=()=>{cur=(cur+1)%steps.length;draw()};
+document.getElementById('prev').onclick=()=>{cur=(cur-1+steps.length)%steps.length;draw()};
+document.getElementById('auto').onclick=e=>{
+  if(timer){clearInterval(timer);timer=null;e.target.textContent='自动播放';e.target.classList.remove('on');return}
+  e.target.textContent='停止播放';e.target.classList.add('on');
+  timer=setInterval(()=>{cur=(cur+1)%steps.length;draw()},2300);
+};
+draw();
+</script>
+</body>
+</html>

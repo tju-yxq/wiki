@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>逐层重叠时间线步进对比</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:#ffffff;color:#0f172a;font-size:13px;line-height:1.55;padding:14px 16px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+.bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.title{font-size:14px;font-weight:700;color:#0f172a}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+button{font-family:inherit;font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid #cbd5e1;
+  background:#fff;color:#1e293b;cursor:pointer;transition:all .15s ease}
+button:hover{border-color:#2563eb;color:#2563eb}
+button.on{background:#2563eb;color:#fff;border-color:#2563eb}
+button.on-p{background:#7c3aed;color:#fff;border-color:#7c3aed}
+.box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+.note{margin-top:10px;padding:9px 12px;border-radius:6px;background:#f8fafc;border-left:3.5px solid #2563eb;font-size:12.5px;color:#1e293b}
+.note.purple{border-left-color:#7c3aed}
+.muted{color:#64748b;font-size:12px}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:-apple-system,"PingFang SC","Hiragino Sans GB",sans-serif;fill:#0f172a;font-size:11.5px}
+svg .sm{fill:#475569;font-size:10.5px}
+.node{transition:opacity .25s ease}
+.dim{opacity:.18}
+.hi rect{stroke:#d97706 !important;stroke-width:2.8 !important}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:740px){.grid2{grid-template-columns:1fr}}
+code{font-family:ui-monospace,Menlo,monospace;background:#e2e8f0;padding:1px 4px;border-radius:3px;font-size:11.5px}
+
+.tl-row{display:grid;grid-template-columns:96px 1fr;align-items:center;gap:8px;margin-bottom:7px}
+.tl-lbl{font-size:11.5px;font-weight:600;color:#475569;line-height:1.25}
+.tl-track{display:flex;gap:3px}
+.seg{height:34px;border-radius:5px;display:flex;align-items:center;justify-content:center;padding:0 6px;
+  font-size:11px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  transition:opacity .22s ease,transform .22s ease,box-shadow .22s ease}
+.seg.act{box-shadow:0 0 0 2.5px #d97706;transform:translateY(-1px);opacity:1}
+.seg.dim{opacity:.28}
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <div class="title">交互图 4：逐层重叠时间线步进对比</div>
+  <div class="tabs">
+    <button id="mTide" class="on">TideCache 流水线</button>
+    <button id="mMflash">MFlashKV 流水线</button>
+    <button id="prev">上一步</button>
+    <button id="next" class="on">下一步</button>
+    <button id="auto">自动播放</button>
+  </div>
+</div>
+<div class="box" id="canvas"></div>
+<div class="tabs" id="stabs" style="margin-top:8px"></div>
+<div class="note" id="note"></div>
+
+<script>
+const data={
+  tide:{
+    rows:[
+      {l:'Main Stream<br>(GPU 计算)',s:[
+        {id:'kv1',w:15,c:'#2563eb',t:'KV1 (槽A)'},{id:'b1',w:19,c:'#64748b',t:'BSL (Mamba/SWA)'},
+        {id:'kv2',w:15,c:'#0284c7',t:'KV2 (槽B)'},{id:'b2',w:19,c:'#64748b',t:'BSL (Mamba/SWA)'},
+        {id:'kv3',w:15,c:'#2563eb',t:'KV3 (槽A)'},{id:'b3',w:17,c:'#64748b',t:'BSL → KV4'}]},
+      {l:'H2D Stream<br>(覆写槽 A)',s:[{w:15,g:1},{id:'h3',w:51,c:'#7c3aed',t:'H2D 灌入 KV3 → 覆写槽 A (与 BSL + KV2 重叠)'},{w:34,g:1}]},
+      {l:'H2D 下一批<br>(覆写槽 B)',s:[{w:49,g:1},{id:'h4',w:51,c:'#db2777',t:'H2D 灌入 KV4 → 覆写槽 B (KV2 释放后立刻启动)'}]}
+    ],
+    steps:[
+      {n:'Step 1: 读 KV1 (槽A)',a:['kv1'],d:'解码图启动前，Host 已预灌 KV1/KV2 到槽 A/B。Main Stream 等待 <code>Ready(A)</code> 后读取槽 A。'},
+      {n:'Step 2: Free(A) → 灌 KV3',a:['b1','h3'],d:'KV1 读完立刻发 <code>Free(A)</code>，H2D 流开始把 Host DRAM 的 KV3 覆写进槽 A，同时 GPU 跑中间的 BSL 层组。'},
+      {n:'Step 3: 读 KV2 + 持续灌 KV3',a:['kv2','h3'],d:'GPU 读槽 B 的 KV2，H2D 继续往槽 A 灌 KV3，双缓冲并行不冲突；KV2 读完发 <code>Free(B)</code>。'},
+      {n:'Step 4: Ready(A) → 读 KV3',a:['b2','h3','kv3','h4'],d:'KV3 灌完发 <code>Ready(A)</code>，KV3 注意力零停顿开算；槽 B 同步开始灌 KV4。全程白嫖混合模型固有 BSL 间隔，零改动模型。'}
+    ]
+  },
+  mflash:{
+    rows:[
+      {l:'Main Stream<br>(GPU 计算)',s:[
+        {id:'a2',w:13,c:'#2563eb',t:'ℓ−2 Attn'},{id:'m2',w:23,c:'#7c3aed',t:'ℓ−2 MoE (含 all-to-all)'},
+        {id:'l1',w:34,c:'#2563eb',t:'完整 ℓ−1 层 (Attn + MoE)'},{id:'fin',w:11,c:'#16a34a',t:'finish'},{id:'al',w:19,c:'#0284c7',t:'ℓ 层稀疏 Attn'}]},
+      {l:'Side Stream<br>(GPU 旁路)',s:[{w:13,g:1},{id:'idx',w:11,c:'#d97706',t:'ℓ 索引'},{id:'pln',w:6,c:'#db2777',t:'规划'},{id:'iss',w:6,c:'#dc2626',t:'issue'},{w:64,g:1}]},
+      {l:'RDMA + SSD<br>(远端存储)',s:[{w:36,g:1},{id:'ssd',w:34,c:'#dc2626',t:'SSD 自主读 ~8.5% 缺失 4 KiB 页 → 暂存槽'},{w:30,g:1}]}
+    ],
+    steps:[
+      {n:'Step 1: 产出 x_pre(ℓ-2)',a:['a2'],d:'<b>2 层前瞻抽取点 (2-M)：</b>第 ℓ−2 层 Attention 结束，把 MoE 前残差交给旁路流上的第 ℓ 层索引器。'},
+      {n:'Step 2: 填满 MoE a2a',a:['m2','idx','pln'],d:'<b>窗口前半段 (≤ T_MoE)：</b>借专家并行 MoE 的 all-to-all 通信间隙，旁路流跑完 FP4 索引扫描与全局 LRU 规划，输出块表与未命中列表到设备内存。'},
+      {n:'Step 3: issue 敲门铃退出',a:['m2','iss'],d:'<code>issue</code> 内核读设备内存未命中列表，单边 RDMA 写 SQ + 敲门铃后立刻退出，不占 SM。'},
+      {n:'Step 4: ℓ−1 层掩盖 SSD 读',a:['l1','ssd'],d:'<b>窗口后半段 (≤ T_layer)：</b>GPU 满速算完整第 ℓ−1 层，32 块远端 SSD 自主读 4 KiB 缺失页到暂存槽并写 CQ。'},
+      {n:'Step 5: finish 收页 → ℓ Attn',a:['fin','al'],d:'<code>finish</code> 一条 RDMA 链合并收 CQ + 搬页进预留 HBM 槽，校验后放行第 ℓ 层稀疏注意力。'}
+    ]
+  }
+};
+let mode='tide', idx=0, timer=null;
+function render(){
+  const cfg=data[mode], st=cfg.steps[idx];
+  document.getElementById('mTide').classList.toggle('on',mode==='tide');
+  document.getElementById('mMflash').classList.toggle('on-p',mode==='mflash');
+  document.getElementById('canvas').innerHTML=cfg.rows.map(r=>`<div class="tl-row"><div class="tl-lbl">${r.l}</div><div class="tl-track">${r.s.map(x=>x.g?`<div style="width:${x.w}%"></div>`:`<div class="seg ${st.a.includes(x.id)?'act':'dim'}" style="width:${x.w}%;background:${x.c}" title="${x.t}">${x.t}</div>`).join('')}</div></div>`).join('');
+  document.getElementById('stabs').innerHTML=cfg.steps.map((s,i)=>`<button onclick="setS(${i})" class="${i===idx?(mode==='tide'?'on':'on-p'):''}">${s.n}</button>`).join('');
+  const n=document.getElementById('note'); n.className='note'+(mode==='mflash'?' purple':''); n.innerHTML=st.d;
+}
+window.setS=i=>{idx=i;render()};
+document.getElementById('mTide').onclick=()=>{mode='tide';idx=0;render()};
+document.getElementById('mMflash').onclick=()=>{mode='mflash';idx=0;render()};
+document.getElementById('next').onclick=()=>{idx=(idx+1)%data[mode].steps.length;render()};
+document.getElementById('prev').onclick=()=>{const n=data[mode].steps.length;idx=(idx-1+n)%n;render()};
+document.getElementById('auto').onclick=e=>{
+  if(timer){clearInterval(timer);timer=null;e.target.textContent='自动播放';e.target.classList.remove('on');return}
+  e.target.textContent='停止播放';e.target.classList.add('on');
+  timer=setInterval(()=>{idx=(idx+1)%data[mode].steps.length;render()},2200);
+};
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>全景架构对照</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:#ffffff;color:#0f172a;font-size:13px;line-height:1.55;padding:14px 16px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+.bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.title{font-size:14px;font-weight:700;color:#0f172a}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+button{font-family:inherit;font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid #cbd5e1;
+  background:#fff;color:#1e293b;cursor:pointer;transition:all .15s ease}
+button:hover{border-color:#2563eb;color:#2563eb}
+button.on{background:#2563eb;color:#fff;border-color:#2563eb}
+button.on-p{background:#7c3aed;color:#fff;border-color:#7c3aed}
+.box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+.note{margin-top:10px;padding:9px 12px;border-radius:6px;background:#f8fafc;border-left:3.5px solid #2563eb;font-size:12.5px;color:#1e293b}
+.note.purple{border-left-color:#7c3aed}
+.muted{color:#64748b;font-size:12px}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:-apple-system,"PingFang SC","Hiragino Sans GB",sans-serif;fill:#0f172a;font-size:11.5px}
+svg .sm{fill:#475569;font-size:10.5px}
+.node{transition:opacity .25s ease}
+.dim{opacity:.18}
+.hi rect{stroke:#d97706 !important;stroke-width:2.8 !important}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:740px){.grid2{grid-template-columns:1fr}}
+code{font-family:ui-monospace,Menlo,monospace;background:#e2e8f0;padding:1px 4px;border-radius:3px;font-size:11.5px}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute"><defs>
+  <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/></marker>
+  <marker id="ap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker>
+  <marker id="ao" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker>
+  <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#16a34a"/></marker>
+</defs></svg>
+<div class="bar">
+  <div class="title">交互图 1：全景架构对照（按维度同步高亮）</div>
+  <div class="tabs" id="tabs"></div>
+</div>
+<div class="grid2">
+  <div class="box">
+    <div style="font-size:12px;font-weight:700;color:#1d4ed8;margin-bottom:4px">TideCache Cache Streamer（L2 DRAM → GPU）</div>
+    <svg id="st" viewBox="0 0 520 250">
+      <g id="t_src" class="node"><rect x="8" y="14" width="152" height="86" rx="7" fill="#fff" stroke="#2563eb" stroke-width="1.5"/>
+        <text x="84" y="36" text-anchor="middle" font-weight="700">Host DRAM (L2)</text>
+        <text x="84" y="55" text-anchor="middle" class="sm">整段历史前缀 (全量密集)</text>
+        <text x="84" y="72" text-anchor="middle" class="sm">步前地址 100% 已知</text>
+        <text x="84" y="89" text-anchor="middle" class="sm">HiCache 管理备份</text></g>
+      <g id="t_ctrl" class="node"><rect x="8" y="124" width="152" height="68" rx="7" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+        <text x="84" y="145" text-anchor="middle" font-weight="700" fill="#b45309">CPU 发起拷贝 (图外)</text>
+        <text x="84" y="163" text-anchor="middle" class="sm">合并相邻主机行</text>
+        <text x="84" y="180" text-anchor="middle" class="sm">cudaMemcpyBatchAsync</text></g>
+      <path id="t_a1" class="node" d="M84,124 L84,103" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#ao)"/>
+      <g id="t_link" class="node"><rect x="186" y="30" width="114" height="54" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+        <text x="243" y="52" text-anchor="middle" font-weight="700" fill="#1d4ed8">NVLink-C2C</text>
+        <text x="243" y="70" text-anchor="middle" class="sm">~200 GB/s (GB300)</text></g>
+      <path id="t_a2" class="node" d="M160,57 L184,57" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#ab)"/>
+      <path id="t_a3" class="node" d="M300,57 L324,57" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#ab)"/>
+      <path id="t_a4" class="node" d="M160,158 L324,158" fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 4" marker-start="url(#ao)" marker-end="url(#ao)"/>
+      <g id="t_hs" class="node"><text x="243" y="146" text-anchor="middle" font-weight="700" fill="#b45309">持久化 Flag 握手</text>
+        <text x="243" y="176" text-anchor="middle" class="sm">Free / Ready (图内 1 warp)</text></g>
+      <g id="t_gpu" class="node"><rect x="326" y="14" width="186" height="178" rx="7" fill="#fff" stroke="#2563eb" stroke-width="1.5"/>
+        <text x="419" y="33" text-anchor="middle" font-weight="700">GPU HBM (流式区)</text></g>
+      <g id="t_slots" class="node">
+        <rect x="338" y="42" width="76" height="40" rx="5" fill="#dbeafe" stroke="#2563eb"/>
+        <text x="376" y="59" text-anchor="middle" font-weight="700">槽 A</text><text x="376" y="74" text-anchor="middle" class="sm">奇数层</text>
+        <rect x="424" y="42" width="76" height="40" rx="5" fill="#e0f2fe" stroke="#0284c7"/>
+        <text x="462" y="59" text-anchor="middle" font-weight="700">槽 B</text><text x="462" y="74" text-anchor="middle" class="sm">偶数层</text>
+        <text x="419" y="100" text-anchor="middle" class="sm">VMM 别名映射 L→M=2 槽</text>
+        <text x="419" y="115" text-anchor="middle" class="sm">无状态：用完即覆盖重搬</text></g>
+      <g id="t_bsl" class="node"><rect x="338" y="130" width="162" height="50" rx="5" fill="#f1f5f9" stroke="#94a3b8"/>
+        <text x="419" y="150" text-anchor="middle" font-weight="700">有界状态层 (Mamba/SWA)</text>
+        <text x="419" y="168" text-anchor="middle" class="sm">常驻 HBM · 天然重叠间隔</text></g>
+      <g id="t_tag" class="node"><rect x="8" y="206" width="504" height="32" rx="6" fill="#eff6ff" stroke="#bfdbfe"/>
+        <text x="260" y="226" text-anchor="middle" fill="#1e40af">模型零改动 · 带宽受限：C = η · BW · T / (L · b)</text></g>
+    </svg>
+  </div>
+  <div class="box">
+    <div style="font-size:12px;font-weight:700;color:#6d28d9;margin-bottom:4px">MFlashKV 跨层传输（L3 远端 SSD 池 → GPU）</div>
+    <svg id="sm" viewBox="0 0 520 250">
+      <g id="m_src" class="node"><rect x="8" y="14" width="152" height="86" rx="7" fill="#fff" stroke="#7c3aed" stroke-width="1.5"/>
+        <text x="84" y="36" text-anchor="middle" font-weight="700">分离式 SSD 池 (L3)</text>
+        <text x="84" y="55" text-anchor="middle" class="sm">32× NVMe 4 KiB 条带化</text>
+        <text x="84" y="72" text-anchor="middle" class="sm">仅传 Top-128 未命中块</text>
+        <text x="84" y="89" text-anchor="middle" class="sm">暴露 SQ / CQ / 暂存槽</text></g>
+      <g id="m_ctrl" class="node"><rect x="8" y="124" width="152" height="68" rx="7" fill="#ecfdf5" stroke="#16a34a" stroke-width="1.5"/>
+        <text x="84" y="145" text-anchor="middle" font-weight="700" fill="#15803d">全 GPU 发起 (零 CPU)</text>
+        <text x="84" y="163" text-anchor="middle" class="sm">issue 写 SQ + 敲门铃</text>
+        <text x="84" y="180" text-anchor="middle" class="sm">finish 合并收 CQ + 搬页</text></g>
+      <path id="m_a1" class="node" d="M84,124 L84,103" fill="none" stroke="#16a34a" stroke-width="2" marker-end="url(#ag)"/>
+      <g id="m_link" class="node"><rect x="186" y="30" width="114" height="54" rx="7" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.4"/>
+        <text x="243" y="52" text-anchor="middle" font-weight="700" fill="#6d28d9">RoCEv2 RDMA</text>
+        <text x="243" y="70" text-anchor="middle" class="sm">单页 40µs / 批 2.1µs</text></g>
+      <path id="m_a2" class="node" d="M160,57 L184,57" fill="none" stroke="#7c3aed" stroke-width="2" marker-start="url(#ap)" marker-end="url(#ap)"/>
+      <path id="m_a3" class="node" d="M300,57 L324,57" fill="none" stroke="#7c3aed" stroke-width="2" marker-start="url(#ap)" marker-end="url(#ap)"/>
+      <path id="m_a4" class="node" d="M160,158 L324,158" fill="none" stroke="#16a34a" stroke-width="1.8" stroke-dasharray="5 4" marker-start="url(#ag)" marker-end="url(#ag)"/>
+      <g id="m_hs" class="node"><text x="243" y="146" text-anchor="middle" font-weight="700" fill="#15803d">直接捕获进 CUDA Graph</text>
+        <text x="243" y="176" text-anchor="middle" class="sm">未命中列表/LBA 在设备内存</text></g>
+      <g id="m_gpu" class="node"><rect x="326" y="14" width="186" height="178" rx="7" fill="#fff" stroke="#7c3aed" stroke-width="1.5"/>
+        <text x="419" y="33" text-anchor="middle" font-weight="700">GPU HBM (全局池)</text></g>
+      <g id="m_slots" class="node">
+        <rect x="338" y="42" width="162" height="46" rx="5" fill="#ede9fe" stroke="#7c3aed"/>
+        <text x="419" y="61" text-anchor="middle" font-weight="700">全局精确 LRU 池 (4 KiB)</text>
+        <text x="419" y="78" text-anchor="middle" class="sm">跨层跨请求共享 · 命中 91.5%</text>
+        <text x="419" y="103" text-anchor="middle" class="sm">仅拉取 ~8.5% 未命中块</text>
+        <text x="419" y="118" text-anchor="middle" class="sm">+ Prefill 512-token 预热</text></g>
+      <g id="m_idx" class="node"><rect x="338" y="130" width="162" height="50" rx="5" fill="#fffbeb" stroke="#d97706"/>
+        <text x="419" y="150" text-anchor="middle" font-weight="700">2 层前瞻 + 压缩索引</text>
+        <text x="419" y="168" text-anchor="middle" class="sm">FP4 索引 · 重训造 1.5 层窗</text></g>
+      <g id="m_tag" class="node"><rect x="8" y="206" width="504" height="32" rx="6" fill="#f5f3ff" stroke="#ddd6fe"/>
+        <text x="260" y="226" text-anchor="middle" fill="#5b21b6">需改模型重训 · 延迟/IOPS 受限：T_fetch ≤ T_layer(ℓ-1)</text></g>
+    </svg>
+  </div>
+</div>
+<div class="note" id="note"></div>
+
+<script>
+const dims=[
+  {n:'全部总览',t:null,m:null,d:'<b>一句话总结：</b>TideCache Streamer 是 <b>L2 密集流式管道</b>（带宽受限、零改模型）；MFlashKV 是 <b>L3 稀疏按需预取</b>（延迟/IOPS 受限、深度改模型）。'},
+  {n:'1. 传什么 & 何时知址',t:['t_src','t_a2','t_link','t_a3'],m:['m_src','m_a2','m_link','m_a3','m_idx'],d:'<b>地址确定时机决定一切：</b>TideCache 搬整段前缀，步前 CPU 就 100% 知道地址；MFlashKV 只搬 Top-128 中未命中的 4 KiB 块，必须等 GPU 算到第 ℓ−2 层跑完索引才知道。'},
+  {n:'2. 发起方 & CUDA Graph',t:['t_ctrl','t_a1','t_a4','t_hs'],m:['m_ctrl','m_a1','m_a4','m_hs'],d:'<b>发起路径分化：</b>TideCache 由 CPU 在图外发 <code>cudaMemcpyBatchAsync</code>，图内靠 <code>Free/Ready</code> 标志位同步；MFlashKV 必须全 GPU 发起，把 <code>issue/finish</code> 直接捕获进图内，彻底踢掉逐层 Host 同步。'},
+  {n:'3. GPU 显存落脚点',t:['t_gpu','t_slots'],m:['m_gpu','m_slots'],d:'<b>无状态重搬 vs 有状态缓存：</b>TideCache 用 VMM 别名映射把 L 层压到 2 个物理槽，用完即覆盖、每步重搬；MFlashKV 用全局精确 LRU 保留热块（命中率 91.5%），跨层流量低一个数量级。'},
+  {n:'4. 重叠窗口来源',t:['t_bsl','t_tag'],m:['m_idx','m_tag'],d:'<b>白嫖架构 vs 硬造窗口：</b>TideCache 借混合模型全局层间的多层 Mamba/SWA 间隔（零改模型）；MFlashKV 面对纯稀疏模型，靠继续训练 2 层前瞻硬造 1.5 层窗口。'}
+];
+let cur=0; const tabs=document.getElementById('tabs');
+dims.forEach((d,i)=>{const b=document.createElement('button');b.textContent=d.n;b.onclick=()=>{cur=i;go()};tabs.appendChild(b)});
+function hi(id,ids){document.getElementById(id).querySelectorAll('.node').forEach(e=>{if(!ids){e.classList.remove('dim','hi');return}const on=ids.includes(e.id);e.classList.toggle('dim',!on);e.classList.toggle('hi',on&&e.tagName==='g')})}
+function go(){const d=dims[cur];hi('st',d.t);hi('sm',d.m);[...tabs.children].forEach((b,i)=>b.classList.toggle('on',i===cur));document.getElementById('note').innerHTML=d.d}
+go();
+</script>
+</body>
+</html>
