@@ -13,7 +13,7 @@
 - [SGLang 静态双池显存浪费实测（Qwen3.8-Flash-Next）](/notes/ai-infra/sglang-hybrid-pool)：8×A800 + AgentX Weka 256K 实测 SGLang 静态切分 Linear/Mamba 池与 Full/QSA 池造成的显存浪费（严格区分 Warmup 与正式窗口、active 与 Radix 可驱逐缓存：默认 ratio=0.9 下全程至少 36.9% 总缓存（77.5% Linear 池 / 8 卡 52.6 GiB）搁浅空闲，分阶段均值 37.3%–41.1%（53.2–58.6 GiB），活跃需求比达 12.5×–26.2×）
 - [SGLang 静态双池最优配比寻优与运行时波动实测](/notes/ai-infra/sglang-ratio-sweep)：在 AgentX Weka 256K 超长上下文下完成固定总池 5 档静态 ratio 扫参（0.05–2.00）与逐秒埋点检测，打出双向搁浅浪费 V 型图（26.2% Full 搁浅 ↔ ≤2.2% 甜点 ↔ 40.4% Linear 搁浅）、真实前缀命中率倒 U 曲线（81.2% → 91.2% → 86.2%）、TTFT P99 U 型拐点（1,837 ms → 873–977 ms → 1,320 ms），并量化 Runtime 实时最优配比 r*(t) 的 3.3×–9.6× 动态漂移
 - [TideCache 论文精读与组内路线对齐分析](/notes/ai-infra/tidecache-reading)：拆解 MIT HAN Lab 2026 年 11 月发表的 TideCache（CUDA VMM 2 MiB 物理页跨子池借页 + GH200/GB300 逐层流式传输），逐项对照 Project Hybrid（显存管理 + Cache 管理）与 TideCache/HiState 的重合边界，并给出组会待拍板的三条下一步路线
-- [MFlashKV vs. TideCache Streamer：跨层传输与分层加载机制深度对比](/notes/ai-infra/mflashkv-vs-tidecache)：系统拆解 MFlashKV（L3 远端 SSD 池稀疏按需 + GPU 直发 RDMA 敲门铃）与 TideCache Cache Streamer（L2 DRAM 密集流式 + VMM 别名双槽 + Flag 握手）两条跨层传输路线，含 6 个内嵌动态交互图解与带宽/命中率算账模拟器
+- [MFlashKV vs. TideCache Streamer：跨层传输与分层加载机制深度对比](/notes/ai-infra/mflashkv-vs-tidecache)：从模型与硬件底座（Base）差异出发，厘清 MoE / 块稀疏 / 混合模型、L2 与 L3 搬运动机、SSD 带宽对账、CPU 与 GPU 发起的底层控制流以及 CUDA Graph 兼容机制，含 7 个内嵌动态交互图解与带宽/命中率算账模拟器
 
 ## 计划中的笔记
 

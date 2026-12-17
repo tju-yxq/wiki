@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>MoE vs 块稀疏注意力 vs 混合模型架构对照</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  background:#ffffff;color:#0f172a;font-size:13px;line-height:1.55;padding:14px 16px}
+.bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.title{font-size:14px;font-weight:700;color:#0f172a}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+button{font-family:inherit;font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid #cbd5e1;
+  background:#fff;color:#1e293b;cursor:pointer;transition:all .15s ease}
+button:hover{border-color:#2563eb;color:#2563eb}
+button.on{background:#2563eb;color:#fff;border-color:#2563eb}
+.box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+.note{margin-top:10px;padding:9px 12px;border-radius:6px;background:#f8fafc;border-left:3.5px solid #2563eb;font-size:12.5px;color:#1e293b}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:-apple-system,"PingFang SC","Hiragino Sans GB",sans-serif;fill:#0f172a;font-size:11.5px}
+svg .sm{fill:#475569;font-size:10.5px}
+</style>
+</head>
+<body>
+<div class="bar">
+  <div class="title">交互图 0：三种架构改动位置对照（MoE / 块稀疏 / 混合模型）</div>
+  <div class="tabs" id="tabs"></div>
+</div>
+<div class="box">
+  <svg id="svg" viewBox="0 0 820 264"></svg>
+</div>
+<div class="note" id="note"></div>
+<script>
+const modes = [
+  { id:'all', name:'全景对比 (3合1)', d:'<b>一眼分清：</b>MoE 稀疏的是 <b>FFN 权重</b>；块稀疏稀疏的是 <b>Attention 读的历史 KV</b>；混合模型是 <b>跨层用 Mamba/SWA 替代大部分全局层</b>。三者改动位置互不冲突，前沿模型（如 DeepSeek-V4、Qwen3.8-Flash-Next）可以全部叠加。' },
+  { id:'moe', name:'① MoE (FFN)', d:'<b>MoE（混合专家）：</b>只改 Transformer 每层的下半部分（FFN）。门控 Router 从大量专家里仅激活少数几个（如 256 选 8），省的是<b>参数计算量</b>，和历史 KV Cache 怎么存、怎么读无关。' },
+  { id:'sparse', name:'② 块稀疏 (MFlashKV)', d:'<b>块稀疏 Attention（MFlashKV 的底座）：</b>只改 Attention 读历史 KV 的方式。历史按 16/64 token 分块，索引器打分后每层只读 Top-k 块；<b>但全量历史 KV 必须留着不能删</b>（可放 SSD 按需读）。' },
+  { id:'hybrid', name:'③ 混合模型 (TideCache)', d:'<b>混合模型（TideCache 的底座）：</b>跨层混搭。大部分层换成 Mamba/线性/SWA（只存固定大小状态，不随上下文增长），仅留少数全局稠密层。两个全局层之间天然夹着多层便宜层，自带重叠窗口。' }
+];
+let cur = 'all';
+const tabs = document.getElementById('tabs');
+modes.forEach(m => {
+  const b = document.createElement('button');
+  b.textContent = m.name;
+  b.onclick = () => { cur = m.id; draw(); };
+  tabs.appendChild(b);
+});
+
+function draw() {
+  const op = k => (cur === 'all' || cur === k) ? 1 : 0.18;
+  let s = '';
+
+  // Panel 1: MoE
+  s += `<g opacity="${op('moe')}">`;
+  s += `<rect x="6" y="6" width="258" height="252" rx="8" fill="#fff" stroke="${cur==='moe'?'#d97706':'#cbd5e1'}" stroke-width="${cur==='moe'?2.2:1.2}"/>`;
+  s += `<text x="135" y="26" text-anchor="middle" font-weight="700" fill="#2563eb">① MoE：稀疏 FFN 参数</text>`;
+  s += `<text x="135" y="42" text-anchor="middle" class="sm">改每层里的 FFN，和 KV 无关</text>`;
+  s += `<rect x="24" y="54" width="222" height="34" rx="5" fill="#f1f5f9" stroke="#cbd5e1"/>`;
+  s += `<text x="135" y="75" text-anchor="middle" class="sm">Attention（此处不改动）</text>`;
+  s += `<line x1="135" y1="88" x2="135" y2="108" stroke="#64748b" stroke-width="1.5"/>`;
+  s += `<rect x="70" y="108" width="130" height="26" rx="5" fill="#fef3c7" stroke="#d97706"/>`;
+  s += `<text x="135" y="125" text-anchor="middle" font-weight="700" fill="#b45309">Router 路由选专家</text>`;
+  const actE = [1, 5];
+  for (let i = 0; i < 8; i++) {
+    const ex = 24 + (i % 4) * 57, ey = 148 + Math.floor(i / 4) * 40;
+    const on = actE.includes(i);
+    s += `<rect x="${ex}" y="${ey}" width="50" height="30" rx="4" fill="${on?'#2563eb':'#f1f5f9'}" stroke="${on?'#1d4ed8':'#cbd5e1'}"/>`;
+    s += `<text x="${ex+25}" y="${ey+19}" text-anchor="middle" fill="${on?'#fff':'#64748b'}" style="font-size:10px">E${i+1}${on?' ✓':''}</text>`;
+    if (on) s += `<line x1="135" y1="134" x2="${ex+25}" y2="${ey}" stroke="#d97706" stroke-width="1.6"/>`;
+  }
+  s += `<text x="135" y="244" text-anchor="middle" class="sm">仅激活少数专家权重（如 256 选 8）</text>`;
+  s += `</g>`;
+
+  // Panel 2: Block Sparse Attention
+  s += `<g opacity="${op('sparse')}">`;
+  s += `<rect x="281" y="6" width="258" height="252" rx="8" fill="#fff" stroke="${cur==='sparse'?'#d97706':'#cbd5e1'}" stroke-width="${cur==='sparse'?2.2:1.2}"/>`;
+  s += `<text x="410" y="26" text-anchor="middle" font-weight="700" fill="#7c3aed">② 块稀疏：稀疏 Attention 读 KV</text>`;
+  s += `<text x="410" y="42" text-anchor="middle" class="sm">改层内读历史，每层只读 Top-k 块</text>`;
+  s += `<rect x="299" y="54" width="222" height="30" rx="5" fill="#ecfdf5" stroke="#16a34a"/>`;
+  s += `<text x="410" y="73" text-anchor="middle" font-weight="700" fill="#15803d">Indexer 给全部历史块打分</text>`;
+  const hitB = [0, 3, 7, 11];
+  for (let i = 0; i < 12; i++) {
+    const bx = 299 + (i % 6) * 38, by = 96 + Math.floor(i / 6) * 32;
+    const on = hitB.includes(i);
+    s += `<rect x="${bx}" y="${by}" width="32" height="24" rx="3" fill="${on?'#7c3aed':'#f1f5f9'}" stroke="${on?'#6d28d9':'#cbd5e1'}"/>`;
+    s += `<text x="${bx+16}" y="${by+16}" text-anchor="middle" fill="${on?'#fff':'#64748b'}" style="font-size:9.5px">B${i+1}</text>`;
+  }
+  s += `<text x="410" y="172" text-anchor="middle" class="sm">历史按 16/64 token 分块，全量存 SSD</text>`;
+  s += `<rect x="299" y="184" width="222" height="34" rx="5" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.4"/>`;
+  s += `<text x="410" y="205" text-anchor="middle" font-weight="700" fill="#6d28d9">Attention 仅读紫色 Top-k 块</text>`;
+  s += `<text x="410" y="244" text-anchor="middle" class="sm">几乎每层都稀疏读，无免费层间空隙</text>`;
+  s += `</g>`;
+
+  // Panel 3: Hybrid Model
+  s += `<g opacity="${op('hybrid')}">`;
+  s += `<rect x="556" y="6" width="258" height="252" rx="8" fill="#fff" stroke="${cur==='hybrid'?'#d97706':'#cbd5e1'}" stroke-width="${cur==='hybrid'?2.2:1.2}"/>`;
+  s += `<text x="685" y="26" text-anchor="middle" font-weight="700" fill="#0284c7">③ 混合模型：跨层混搭</text>`;
+  s += `<text x="685" y="42" text-anchor="middle" class="sm">改层排布，大幅减少全局层数量</text>`;
+  const layers = [
+    {t:'Layer 1: Mamba / 线性层', sub:'固定状态', full:false},
+    {t:'Layer 2: Mamba / SWA 层', sub:'固定状态/窗口', full:false},
+    {t:'Layer 3: Mamba / 线性层', sub:'固定状态', full:false},
+    {t:'Layer 4: Global Full Attn', sub:'读全量 KV', full:true},
+    {t:'Layer 5: Mamba / 线性层', sub:'固定状态', full:false},
+  ];
+  layers.forEach((l, i) => {
+    const ly = 54 + i * 35;
+    s += `<rect x="574" y="${ly}" width="222" height="28" rx="5" fill="${l.full?'#0284c7':'#f1f5f9'}" stroke="${l.full?'#0369a1':'#cbd5e1'}"/>`;
+    s += `<text x="584" y="${ly+18}" font-weight="${l.full?700:500}" fill="${l.full?'#fff':'#0f172a'}" style="font-size:10.5px">${l.t}</text>`;
+    s += `<text x="788" y="${ly+18}" text-anchor="end" fill="${l.full?'#e0f2fe':'#64748b'}" style="font-size:9.5px">${l.sub}</text>`;
+  });
+  s += `<text x="685" y="244" text-anchor="middle" class="sm">全局层间夹着多层 BSL，天然有重叠窗口</text>`;
+  s += `</g>`;
+
+  document.getElementById('svg').innerHTML = s;
+  const m = modes.find(x => x.id === cur);
+  document.getElementById('note').innerHTML = m.d;
+  [...tabs.children].forEach((b, i) => b.classList.toggle('on', modes[i].id === cur));
+}
+draw();
+</script>
+</body>
+</html>
