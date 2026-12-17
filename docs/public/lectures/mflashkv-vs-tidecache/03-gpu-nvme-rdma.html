@@ -59,7 +59,7 @@ const steps=[
   {n:'④ SSD 自主 DMA (重叠期)', phase:'ssd', active:3,
    d:'<b>GPU 满速算第 ℓ−1 层：</b>远端 NVMe SSD 控制器收到门铃后自主取命令，从闪存读出 4 KiB 页并 DMA 到有界暂存槽（staging slot），写完数据后再发布完成条目（CQ）。32 块盘条带化并行，均摊到每块仅 <b>2.1 µs</b>（单页 40 µs）。'},
   {n:'⑤ finish 一条链收 CQ + 搬页', phase:'finish', active:4,
-   d:'<b>省掉一次网络往返的融合链：</b>进入第 ℓ 层注意力前，<code>finish</code> 内核提交第二条 RDMA 链——同时<b>读回 CQ 条目</b>并<b>带栅栏地把 4 KiB 页从远端暂存槽直接搬进预留的 HBM LRU 槽</b>。'},
+   d:'<b>省掉一次网络往返的融合链：</b>进入第 ℓ 层注意力前，<code>finish</code> 内核提交第二条 RDMA 链：同时<b>读回 CQ 条目</b>并<b>带栅栏地把 4 KiB 页从远端暂存槽直接搬进预留的 HBM LRU 槽</b>。'},
   {n:'⑥ 校验并敲 CQ 头门铃', phase:'finish', active:5,
    d:'<b>回收并交付注意力：</b>GPU 校验命令 ID、相位位与状态，确认所有缺失页在 HBM 可见后，发一次 4 字节 CQ 头门铃写回收整个批次，随即放行第 ℓ 层稀疏注意力开算。整个解码步始终留在同一张 CUDA Graph 内。'}
 ];

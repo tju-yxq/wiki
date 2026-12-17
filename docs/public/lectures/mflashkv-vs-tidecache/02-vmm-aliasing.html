@@ -61,7 +61,7 @@ const steps=[
   {n:'5. 读 KV3 (槽 A) + H2D 覆写 KV4', read:2, write:3, slotA:'KV3 [正在被 Attn 读取]', slotB:'KV4 [H2D 正在覆写槽 B]', fA:'Reading', fB:'Free → H2D',
    d:'<b>无缝接力：</b>槽 A 灌完发布 <code>Ready(A)</code>，KV3 注意力零停顿开算；同时槽 B 已被 <code>Free(B)</code> 释放，H2D 立刻把 <b>KV4 覆写进槽 B</b>。如此交替推进直到第 L 层。'},
   {n:'6. 下一个 Decode 步的代价', read:4, write:5, slotA:'KV5 [已覆盖 KV1/KV3]', slotB:'KV6 [已覆盖 KV2/KV4]', fA:'Reading', fB:'Free → H2D',
-   d:'<b>无状态管道的硬伤：</b>整个 Decode 步跑完后，槽 A/B 里只剩最后两层的数据，前面的 KV1–KV4 全被覆盖了。因此<b>下一个生成 token 到来时，整段历史前缀必须从 Host DRAM 再次从头搬一遍</b>——这就是 TideCache 极度依赖 200 GB/s NVLink-C2C 的根本原因。'}
+   d:'<b>无状态管道的硬伤：</b>整个 Decode 步跑完后，槽 A/B 里只剩最后两层的数据，前面的 KV1–KV4 全被覆盖了。因此<b>下一个生成 token 到来时，整段历史前缀必须从 Host DRAM 再次从头搬一遍</b>，这就是 TideCache 极度依赖 200 GB/s NVLink-C2C 的根本原因。'}
 ];
 let cur=0, timer=null;
 const stabs=document.getElementById('stabs');

@@ -5,7 +5,7 @@ description: 从架构、VMM 别名双槽、GPU 直发 NVMe-over-RDMA、逐层�
 
 # MFlashKV vs. TideCache Streamer：跨层传输与分层加载机制深度对比
 
-多轮 Agent 推理场景下，单个会话的 KV Cache 动辄膨胀到数十至数百 GiB，GPU HBM 早已装不下全部历史状态。2026 年底几乎同期出现的两篇代表作——MIT HAN Lab 等提出的 **TideCache**（[arXiv:2611.26619](https://arxiv.org/abs/2611.26619)）与 MiniMax 等提出的 **MFlashKV**（[arXiv:2612.09588](https://arxiv.org/abs/2612.09588)）——不约而同地将目光投向了 **Decode 阶段的逐层异步加载（layer-wise offloading / streaming）**：利用前面层的计算时间，把后续层需要的 KV 提前搬进 GPU。
+多轮 Agent 推理场景下，单个会话的 KV Cache 动辄膨胀到数十至数百 GiB，GPU HBM 早已装不下全部历史状态。2026 年底几乎同期出现的两篇代表作，分别是 MIT HAN Lab 等提出的 **TideCache**（[arXiv:2611.26619](https://arxiv.org/abs/2611.26619)）与 MiniMax 等提出的 **MFlashKV**（[arXiv:2612.09588](https://arxiv.org/abs/2612.09588)），它们不约而同地将目光投向了 **Decode 阶段的逐层异步加载（layer-wise offloading / streaming）**：利用前面层的计算时间，把后续层需要的 KV 提前搬进 GPU。
 
 表面上看两者的思路高度相似，但只要拆开底层数据路径就会发现，它们实际上代表了**两条截然不同的工程路线**：
 
@@ -113,7 +113,7 @@ MFlashKV 的做法是**把两端 CPU 彻底踢出数据路径**：
 
 ## 六、CUDA Graph 兼容：为什么一个用 CPU+Flag，一个必须全 GPU？
 
-现代 LLM 推理引擎高度依赖 **CUDA Graph** 消除逐层内核启动开销，同时依赖 **异步 CPU 调度**提前准备下一步批次。两篇论文都把“不切碎解码图”当成硬约束，但解法完全不同——根源就在于**传输地址何时确定**：
+现代 LLM 推理引擎高度依赖 **CUDA Graph** 消除逐层内核启动开销，同时依赖 **异步 CPU 调度**提前准备下一步批次。两篇论文都把“不切碎解码图”当成硬约束，但解法完全不同，根源就在于**传输地址何时确定**：
 
 - **TideCache（步前知址）**：Decode 步还没启动，CPU 就已经知道本步流式请求的所有 Host 地址和长度。因此 CPU 可以把可变的 DMA 拷贝放在图外用 `cudaMemcpyBatchAsync` 异步提交，解码图内部只保留固定地址的 `Free` / `Ready` 标志位轮询核（1 warp），做到零切图 + 动态地址。
 - **MFlashKV（步中知址）**：每层的未命中块是在 GPU 跑到第 $\ell-2$ 层时才动态算出来的。如果由 CPU 发起 I/O，每层都必须把未命中列表从 GPU 拷回主机并做一次同步，整张解码图会碎成 68 段，异步 CPU 调度也随之失效。因此 MFlashKV 把未命中列表、LBA、目标槽全留在设备内存，让 `issue` 和 `finish` 直接作为图内节点运行，每步未命中数量变化仍可重放同一张图。
